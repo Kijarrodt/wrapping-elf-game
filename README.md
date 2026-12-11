@@ -128,3 +128,60 @@ and scale only (no mechanics, HUD, balance, or screen-text changes):
   shadows in software rendering) — a test-environment artifact, not a game
   bug; on a real phone/GPU browser it runs at full speed. The fast test
   copy (shadows off, 640×360) exists only in `../test-harness/game-fast/`.
+
+## Chevron direction + character gait fix (11 Dec 2026, after the user's own playtest)
+
+The user playtested on her phone and found two real issues; fixed with
+framing/animation only (no mechanics, scoring, hearts, timer, difficulty,
+HUD, or screen-text changes):
+
+- **FIX A — Belt chevrons pointed the wrong way:** items travel LEFT, but
+  the chevrons on the belt texture pointed RIGHT. The chevron path in the
+  belt texture is now mirrored (apex left), and the texture scroll
+  (`beltTex.offset.x`, playing + menu) and the end rollers now move in the
+  same direction as the items (left). Verified in
+  `shots/13-chevrons-left.png` (+ `13-chevrons-left-clip.png`): chevrons
+  visibly point left. (The scroll direction itself was fixed by the sign
+  flip and code-reading, not demonstrated in a frame pair.)
+- **FIX B — Characters moved stiffly:** both hero GLBs are SINGLE MERGED
+  MESHES with no skeleton, so legs/arms/tails cannot move independently —
+  all animation is whole-model transforms (position, rotation, scale).
+  Within that limit:
+  - **Cat (new `updateCatGait()`, `CAT_STRIDE = 0.9`):** walking rhythm
+    synced to belt speed — one bob per step (`0.09 * (1 - cos) / 2`),
+    forward lean `0.10 + 0.03 * sin` (top tips toward −X, the travel
+    direction), side roll `±0.06`, yaw wiggle `±0.07`. Hiss rear-up fixed
+    too: it used `rotation.x`, which rolled the cat sideways; it now uses
+    `rotation.z = −0.45 * sin` (pitch back) + shake. Gait also runs for
+    the cat in the menu backdrop (speed 1.6).
+  - **Elf:** bigger wrap step (`+0.7` toward the gift, lean `−0.16`,
+    grab dip `−0.06`), sharper flinch (recoil `−0.5`, crouch `−0.08`),
+    stronger dizzy wobble (`0.25` + side wobble), idle breathing (scale
+    `1 ± 0.02`) + slow look-around (`rotation.y ± 0.1`). **Win:** the elf
+    now jumps (`winT = 1.6`) while the win screen shows, and the
+    celebration bursts actually fly — the new `won` branch in `animate()`
+    runs `updateBursts()` (they were frozen before). Lost: the elf slumps.
+  - **Gifts on the belt:** bob `±0.06` + tilt rock `±0.05`; cactus and
+    trumpet bob `±0.04` so the whole belt feels alive.
+- **Verified** with `shots/verify-gait.js` (headless Chrome + SwiftShader,
+  vendored Three.js in-memory only): `shots/13-gait-1..4.png` — four
+  clipped frames of the cat mid-belt at different step phases
+  (`stepPhase` 0.80 / 2.34 / 0.50 / 2.66 mod 2π, body height 1.005–1.085):
+  the low frames show paws planted on the belt, the high frames show the
+  body raised with paws lifted — the walking bob reads. Tilt variation is
+  subtle (lean 0.114–0.122); the bob is the visible signal. What still
+  cannot move: legs, tail, arms, ears — single merged meshes.
+- **Win path re-run** (`shots/verify-win.js`, focused: the full
+  playthrough lost once on legitimate mechanics — missed gifts draining
+  hearts while the trumpet never spawned in its 10-minute phase; cactus
+  damage re-confirmed 3 → 2 in that run): **15 wraps → win screen,
+  score 450, hearts 3, time left 59.5, `loadError: null`, zero console
+  errors.** Win screen held 3s with the new `won` branch running
+  (`14-win-after-gait.png`). The win jump itself was not captured in a
+  still (the win panel covers the elf); it ran error-free.
+- **IMPORTANT — live site is stale:** the fixes above are in the LOCAL
+  files only. The GitHub Pages site still serves the pre-fix `game.js`
+  (wrong-way chevrons, stiff characters). Re-publish the 5 files
+  (`index.html`, `game.js`, `README.md`, `wrapping-elf.glb`,
+  `angry-cat-fixed.glb`) to refresh it. The `shots/verify-*.js` scripts
+  are test tools, not part of the game — do not upload them.
