@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Wrapping Panic! — Santa's Newest Wrapping Elf</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #1a0f0a;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: #fff;
+    -webkit-user-select: none; user-select: none; touch-action: none; }
+  #game-container { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  /* ---------- HUD ---------- */
+  #hud { position: fixed; top: 0; left: 0; right: 0; display: none;
+    justify-content: space-between; align-items: flex-start; padding: 12px 16px;
+    pointer-events: none; z-index: 10; font-weight: 700;
+    text-shadow: 0 2px 6px rgba(0,0,0,.7); }
+  #hud .hud-left, #hud .hud-right { display: flex; flex-direction: column; gap: 4px; }
+  #hud .hud-right { text-align: right; }
+  .hud-chip { background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.25);
+    border-radius: 999px; padding: 6px 14px; font-size: 16px; backdrop-filter: blur(4px); }
+  #hearts { font-size: 22px; letter-spacing: 2px; color: #ff5b6a; }
+  #wrapped { color: #8dff6a; }
+  #score, #timer { color: #ffe08a; }
+  #stun-chip { color: #fff; background: rgba(180,120,0,.75); border-color: #ffd05a;
+    display: none; animation: blink .3s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .45; } }
+  #toast { position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
+    z-index: 10; pointer-events: none; font-weight: 800; font-size: 20px; color: #ffd05a;
+    text-shadow: 0 2px 8px rgba(0,0,0,.8); opacity: 0; transition: opacity .3s; }
+
+  /* ---------- Damage flash ---------- */
+  #damage-flash { position: fixed; inset: 0; pointer-events: none; z-index: 9;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(255,0,0,.55) 100%);
+    opacity: 0; transition: opacity .12s; }
+  #stun-flash { position: fixed; inset: 0; pointer-events: none; z-index: 9;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(255,210,60,.45) 100%);
+    opacity: 0; transition: opacity .12s; }
+
+  /* ---------- Overlays (menu / win / lose) ---------- */
+  .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center;
+    justify-content: center; background: rgba(10, 5, 3, .72); backdrop-filter: blur(3px); }
+  .overlay.hidden { display: none; }
+  .panel { max-width: 580px; width: calc(100% - 40px); text-align: center; padding: 32px 28px;
+    background: linear-gradient(160deg, rgba(70,25,18,.95), rgba(28,12,8,.95));
+    border: 2px solid rgba(255, 208, 90, .55); border-radius: 20px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+  .panel h1 { font-size: 36px; line-height: 1.15; color: #ffd05a; margin-bottom: 6px;
+    text-shadow: 0 3px 0 rgba(0,0,0,.4); }
+  .panel h2 { font-size: 15px; font-weight: 600; color: #9fd8ff; letter-spacing: 2px;
+    text-transform: uppercase; margin-bottom: 14px; }
+  .panel p { font-size: 16px; line-height: 1.55; color: #ffeedc; margin-bottom: 12px; }
+  .panel .goal { color: #8dff6a; font-weight: 700; }
+  .panel .danger { color: #ff8a94; font-weight: 700; }
+  .controls { font-size: 14px; color: #d8c8b8; background: rgba(255,255,255,.07);
+    border-radius: 12px; padding: 10px 14px; margin: 6px 0 18px; line-height: 1.7; }
+  .controls b { color: #fff; }
+  .big-btn { display: inline-block; font-size: 20px; font-weight: 800; color: #3a2400;
+    background: linear-gradient(180deg, #ffe08a, #f5a623); border: none; border-radius: 999px;
+    padding: 14px 42px; cursor: pointer; box-shadow: 0 6px 0 #a86e00, 0 10px 24px rgba(0,0,0,.5);
+    transition: transform .08s, box-shadow .08s; }
+  .big-btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #a86e00; }
+  .stats-line { font-size: 17px; color: #ffe08a; font-weight: 700; margin-bottom: 18px; line-height: 1.7; }
+  .credit { margin-top: 16px; font-size: 12px; color: #a88a70; }
+  #pause-btn { position: fixed; bottom: 16px; right: 16px; z-index: 11; display: none;
+    background: rgba(0,0,0,.45); color: #fff; border: 1px solid rgba(255,255,255,.35);
+    border-radius: 999px; width: 44px; height: 44px; font-size: 18px; cursor: pointer; }
+  @media (max-width: 600px) {
+    .panel h1 { font-size: 26px; }
+    .panel p { font-size: 14px; }
+    .hud-chip { font-size: 13px; padding: 5px 10px; }
+    #hearts { font-size: 18px; }
+  }
+  /* ---------- Portrait (narrow phone) ---------- */
+  body.portrait #hud { flex-wrap: wrap; row-gap: 6px; padding: 10px 12px; }
+  body.portrait .hud-chip { font-size: 13px; padding: 5px 10px; }
+  body.portrait #hearts { font-size: 18px; }
+  body.portrait .panel { padding: 24px 20px; }
+  body.portrait .panel h1 { font-size: 26px; }
+  body.portrait .panel h2 { font-size: 13px; }
+  body.portrait .panel p { font-size: 14px; }
+  body.portrait .controls { font-size: 13px; }
+  body.portrait .big-btn { font-size: 18px; padding: 12px 34px; }
+  body.portrait #toast { top: 96px; font-size: 17px; }
+</style>
+</head>
+<body>
+<div id="game-container"></div>
+
+<div id="hud">
+  <div class="hud-left">
+    <span class="hud-chip" id="wrapped">🎁 Wrapped: 0/15</span>
+    <span class="hud-chip" id="hearts">❤❤❤</span>
+    <span class="hud-chip" id="stun-chip">😵 STUNNED!</span>
+  </div>
+  <div class="hud-right">
+    <span class="hud-chip" id="score">Score: 0</span>
+    <span class="hud-chip" id="timer">⏱ 1:00</span>
+  </div>
+</div>
+<div id="toast"></div>
+<button id="pause-btn" title="Pause (P)">⏸</button>
+<div id="damage-flash"></div>
+<div id="stun-flash"></div>
+
+<!-- START SCREEN -->
+<div class="overlay" id="menu-screen">
+  <div class="panel">
+    <h2>Meshy #SomeonesSanta &bull; Wish #3</h2>
+    <h1>🎄 Wrapping Panic!</h1>
+    <p>It's Christmas Eve, and you're <b>Santa's newest wrapping elf</b>!
+       The conveyor belt never stops — gifts keep coming, and three of them
+       <b>refuse to be wrapped</b>: a prickly cactus, a very loud trumpet,
+       and one <b>VERY angry cat</b>.</p>
+    <p><span class="goal">Wrap 15 gifts before your 60-second shift ends.</span></p>
+    <p><span class="danger">Don't click the cactus (ouch!), the trumpet (2-second stun!)
+       or the cat (scratch!). A gift that falls off the belt unwrapped costs a heart.
+       Lose all 3 hearts and the shift is over.</span></p>
+    <div class="controls">
+      <b>Mouse / touch:</b> click or tap a gift to wrap it<br>
+      <b>Space:</b> wrap the gift nearest the elf &nbsp;•&nbsp; <b>P</b> pause
+    </div>
+    <button class="big-btn" id="start-btn">▶ &nbsp;START SHIFT</button>
+    <div class="credit">Wish #3 by Novare &bull; Elf &amp; cat models made with Meshy</div>
+  </div>
+</div>
+
+<!-- WIN SCREEN -->
+<div class="overlay hidden" id="win-screen">
+  <div class="panel">
+    <h2>🎉 Shift Complete!</h2>
+    <h1>All Wrapped Up!</h1>
+    <p>Every gift is wrapped, the belt is finally quiet, and even the angry cat
+       has gone back to sleep. Santa's sleigh is loaded — Christmas is saved!</p>
+    <div class="stats-line" id="win-stats"></div>
+    <button class="big-btn" id="win-restart-btn">↻ &nbsp;PLAY AGAIN</button>
+  </div>
+</div>
+
+<!-- LOSE SCREEN -->
+<div class="overlay hidden" id="lose-screen">
+  <div class="panel">
+    <h2>💔 Shift Over</h2>
+    <h1>The Belt Won This Time…</h1>
+    <p id="lose-text">The gifts piled up faster than you could wrap them.
+       Shake off the wrapping paper and try again — the cat is already laughing.</p>
+    <div class="stats-line" id="lose-stats"></div>
+    <button class="big-btn" id="lose-restart-btn">↻ &nbsp;TRY AGAIN</button>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module" src="./game.js"></script>
+</body>
+</html>
