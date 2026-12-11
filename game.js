@@ -329,11 +329,13 @@ const beltTex = canvasTexture(256, 128, (g, w, h) => {
   g.fillStyle = '#3a3f46'; g.fillRect(0, 0, w, h);
   g.fillStyle = '#4a5058';
   for (let x = 0; x < w; x += 64) { g.fillRect(x, 0, 32, h); }
+  // Chevrons point LEFT — the direction the belt travels and the items
+  // move. (They used to point right, opposite to the travel.)
   g.fillStyle = 'rgba(255,210,62,.85)';
   for (let x = 0; x < w; x += 64) {
     g.beginPath();
-    g.moveTo(x + 8, h * 0.2); g.lineTo(x + 24, h * 0.5); g.lineTo(x + 8, h * 0.8);
-    g.lineTo(x + 16, h * 0.8); g.lineTo(x + 32, h * 0.5); g.lineTo(x + 16, h * 0.2);
+    g.moveTo(x + 56, h * 0.2); g.lineTo(x + 40, h * 0.5); g.lineTo(x + 56, h * 0.8);
+    g.lineTo(x + 48, h * 0.8); g.lineTo(x + 32, h * 0.5); g.lineTo(x + 48, h * 0.2);
     g.fill();
   }
 }, 6, 1);
@@ -442,7 +444,7 @@ async function loadModels() {
 loadModels();
 
 // Elf animation state
-const elfAnim = { reachT: 0, flinchT: 0, bounceT: 0, dizzyT: 0 };
+const elfAnim = { reachT: 0, flinchT: 0, bounceT: 0, dizzyT: 0, winT: 0 };
 const catAnim = { hissT: 0 };
 
 // ------------------------------- Items ------------------------------------
@@ -574,7 +576,7 @@ function spawnItem(type) {
   } else {
     group.position.set(SPAWN_X, BELT.top, 0);
   }
-  const item = { group, type, falling: false, fallV: 0, fadeT: 0, phase: Math.random() * Math.PI * 2 };
+  const item = { group, type, falling: false, fallV: 0, fadeT: 0, phase: Math.random() * Math.PI * 2, stepPhase: 0 };
   group.traverse((o) => { if (o.isMesh) o.userData.itemRef = item; });
   items.push(item);
   return item;
@@ -714,7 +716,8 @@ function startGame() {
   });
   elfGroup.position.set(-7.6, 0, 2.3);
   elfGroup.rotation.set(0, 0, 0);
-  elfAnim.reachT = 0; elfAnim.flinchT = 0; elfAnim.bounceT = 0; elfAnim.dizzyT = 0;
+  elfGroup.scale.set(1, 1, 1);
+  elfAnim.reachT = 0; elfAnim.flinchT = 0; elfAnim.bounceT = 0; elfAnim.dizzyT = 0; elfAnim.winT = 0;
   catAnim.hissT = 0;
   $('menu-screen').classList.add('hidden');
   $('win-screen').classList.add('hidden');
@@ -727,6 +730,12 @@ function startGame() {
 }
 function endGame(won, reason) {
   game.state = won ? 'won' : 'lost';
+  if (won) {
+    elfAnim.winT = 1.6; // happy jump while the win screen shows
+  } else {
+    elfGroup.rotation.z = 0.15; // slump
+    elfGroup.position.y = 0;
+  }
   let bonus = 0;
   if (won) { bonus = Math.ceil(game.timeLeft) * 5; game.score += bonus; }
   const stats = `🎁 Wrapped: ${game.wrapped}/${WRAPS_TO_WIN} &nbsp;•&nbsp; ❤ Hearts left: ${game.hearts}<br>⏱ Time: ${fmtTime(SHIFT_SECONDS - game.timeLeft)} &nbsp;•&nbsp; Score: <b>${game.score}</b>${bonus ? ` (incl. time bonus +${bonus})` : ''}`;
@@ -876,6 +885,36 @@ function handleItemClick(item) {
 // ------------------------------- Main loop --------------------------------
 const clock = new THREE.Clock();
 
+// Cat walking gait (whole-model procedural animation).
+// The cat GLB is a SINGLE MERGED MESH with no skeleton: legs, tail and
+// ears cannot move independently. The walk is therefore expressed in
+// whole-body height and tilt, with the step cadence synced to belt speed
+// (one step per ~0.9 units of belt travel: faster belt = faster steps).
+// The cat faces -X (toward the elf), so a forward lean is +rotation.z
+// (top tips toward -X) and rearing up is -rotation.z.
+const CAT_STRIDE = 0.9;
+function updateCatGait(it, dt, speed) {
+  it.stepPhase = (it.stepPhase || 0) + dt * (speed / CAT_STRIDE) * Math.PI * 2;
+  const s = it.stepPhase;
+  const bob = 0.09 * (1 - Math.cos(s)) / 2;  // one bob per step
+  const lean = 0.10 + 0.03 * Math.sin(s);     // forward lean, pulsing
+  const roll = 0.06 * Math.sin(s);            // side-to-side roll
+  const yaw = 0.07 * Math.sin(s * 0.5);       // gentle yaw wiggle
+  if (catAnim.hissT > 0) {
+    const p = 1 - catAnim.hissT / 0.6;
+    it.group.rotation.z = -0.45 * Math.sin(p * Math.PI); // rear up (pitch back)
+    it.group.rotation.x = roll * 0.5;
+    it.group.rotation.y = yaw;
+    it.group.position.y = BELT.top + bob + 0.3 * Math.sin(p * Math.PI);
+    it.group.position.x += Math.sin(clock.elapsedTime * 40) * 0.02;
+  } else {
+    it.group.rotation.z = lean;
+    it.group.rotation.x = roll;
+    it.group.rotation.y = yaw;
+    it.group.position.y = BELT.top + bob;
+  }
+}
+
 function updateItems(dt) {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
@@ -891,19 +930,13 @@ function updateItems(dt) {
     it.group.position.x -= game.beltSpeed * dt;
     if (it.type === 'gift') {
       it.group.rotation.y += dt * 0.6;
-      it.group.position.y = BELT.top + Math.sin(clock.elapsedTime * 2 + it.phase) * 0.03;
+      it.group.position.y = BELT.top + Math.sin(clock.elapsedTime * 2 + it.phase) * 0.06;
+      it.group.rotation.z = Math.sin(clock.elapsedTime * 2 + it.phase) * 0.05;
     } else if (it.type === 'cat') {
-      // tail-swish wobble on the whole (merged-mesh) cat
-      it.group.rotation.z = Math.sin(clock.elapsedTime * 3 + it.phase) * 0.06;
-      if (catAnim.hissT > 0) {
-        const p = 1 - catAnim.hissT / 0.6;
-        it.group.rotation.x = -0.45 * Math.sin(p * Math.PI);
-        it.group.position.y = BELT.top + 0.3 * Math.sin(p * Math.PI);
-        it.group.position.x += Math.sin(clock.elapsedTime * 40) * 0.02;
-      } else {
-        it.group.rotation.x = 0;
-        it.group.position.y = BELT.top;
-      }
+      updateCatGait(it, dt, game.beltSpeed);
+    } else {
+      // Cactus / trumpet: gentle bob so the whole belt feels alive.
+      it.group.position.y = BELT.top + Math.sin(clock.elapsedTime * 2.2 + it.phase) * 0.04;
     }
     if (it.group.position.x < FALLOFF_X) {
       if (it.type === 'gift') {
@@ -949,36 +982,46 @@ function updatePlaying(dt) {
   if (game.state !== 'playing') return; // e.g. lost all hearts on a missed gift
   updateBursts(dt);
 
-  // Belt texture scroll + rollers spin (offset 1.0 = one full 22-unit belt)
-  beltTex.offset.x -= (game.beltSpeed * dt) / 22;
-  for (const r of rollers) r.rotation.z -= (game.beltSpeed * dt) / 0.42;
+  // Belt texture scroll + rollers spin (offset 1.0 = one full 22-unit belt).
+  // Scroll/rotation direction: the texture features and the roller tops
+  // move LEFT, the same direction the items travel.
+  beltTex.offset.x += (game.beltSpeed * dt) / 22;
+  for (const r of rollers) r.rotation.z += (game.beltSpeed * dt) / 0.42;
 
-  // Elf animation
+  // Elf animation — whole-model acting (the elf GLB is a single merged
+  // mesh: no limbs move, so the acting is in steps, leans and jumps).
   const t = clock.elapsedTime;
+  let reachDip = 0, flinchDip = 0;
   if (elfAnim.reachT > 0) {
     elfAnim.reachT -= dt;
     const p = 1 - Math.max(0, elfAnim.reachT) / 0.35;
-    elfGroup.position.x = -7.6 + 0.55 * Math.sin(p * Math.PI);
-    elfGroup.rotation.z = -0.12 * Math.sin(p * Math.PI);
+    elfGroup.position.x = -7.6 + 0.7 * Math.sin(p * Math.PI); // clear step toward the gift
+    elfGroup.rotation.z = -0.16 * Math.sin(p * Math.PI);     // lean into the wrap
+    reachDip = 0.06 * Math.sin(p * Math.PI);                 // dip as he grabs
   } else if (elfAnim.flinchT > 0) {
     elfAnim.flinchT -= dt;
     const p = 1 - Math.max(0, elfAnim.flinchT) / 0.45;
-    elfGroup.position.x = -7.6 - 0.45 * Math.sin(p * Math.PI);
-    elfGroup.rotation.z = 0.15 * Math.sin(p * Math.PI * 2);
+    elfGroup.position.x = -7.6 - 0.5 * Math.sin(p * Math.PI); // recoil step back
+    elfGroup.rotation.z = 0.2 * Math.sin(p * Math.PI * 2);
+    flinchDip = 0.08 * Math.sin(p * Math.PI);                // crouch
   } else {
     elfGroup.position.x += (-7.6 - elfGroup.position.x) * Math.min(1, dt * 8);
     elfGroup.rotation.z = Math.sin(t * 1.5) * 0.04;
+    // Idle: breathing (scale) + slow look-around toward the incoming gifts.
+    elfGroup.rotation.y = 0.1 * Math.sin(t * 0.7);
+    elfGroup.scale.set(1, 1 + 0.02 * Math.sin(t * 2), 1);
   }
   if (elfAnim.dizzyT > 0) {
     elfAnim.dizzyT -= dt;
-    elfGroup.rotation.z = 0.22 * Math.sin(t * 18);
+    elfGroup.rotation.z = 0.25 * Math.sin(t * 18);
+    elfGroup.position.x += 0.1 * Math.sin(t * 9); // wobble side to side
   }
   if (elfAnim.bounceT > 0) {
     elfAnim.bounceT -= dt;
     const p = 1 - Math.max(0, elfAnim.bounceT) / 0.45;
-    elfGroup.position.y = 0.22 * Math.sin(p * Math.PI);
+    elfGroup.position.y = 0.22 * Math.sin(p * Math.PI) - reachDip - flinchDip;
   } else {
-    elfGroup.position.y = Math.sin(t * 2) * 0.03;
+    elfGroup.position.y = Math.sin(t * 2) * 0.03 - reachDip - flinchDip;
   }
   if (catAnim.hissT > 0) catAnim.hissT -= dt;
 
@@ -1022,8 +1065,8 @@ function animate() {
     updatePlaying(dt);
   } else if (game.state === 'menu') {
     // Lively menu backdrop: belt runs, demo gifts ride past, elf idles.
-    beltTex.offset.x -= (1.6 * dt) / 22;
-    for (const r of rollers) r.rotation.z -= (1.6 * dt) / 0.42;
+    beltTex.offset.x += (1.6 * dt) / 22;
+    for (const r of rollers) r.rotation.z += (1.6 * dt) / 0.42;
     game.spawnTimer -= dt;
     if (game.spawnTimer <= 0) {
       const it = spawnItem(Math.random() < 0.7 ? 'gift' : pick(['cactus', 'trumpet', 'cat']));
@@ -1034,7 +1077,14 @@ function animate() {
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
       it.group.position.x -= 1.6 * dt;
-      if (it.type === 'gift') it.group.rotation.y += dt * 0.6;
+      if (it.type === 'cat') updateCatGait(it, dt, 1.6);
+      else if (it.type === 'gift') {
+        it.group.rotation.y += dt * 0.6;
+        it.group.position.y = BELT.top + Math.sin(t * 2 + it.phase) * 0.06;
+        it.group.rotation.z = Math.sin(t * 2 + it.phase) * 0.05;
+      } else {
+        it.group.position.y = BELT.top + Math.sin(t * 2.2 + it.phase) * 0.04;
+      }
       if (it.group.position.x < FALLOFF_X) removeItem(it);
     }
     updateBursts(dt);
@@ -1053,6 +1103,20 @@ function animate() {
     for (const b of bulbMats) {
       b.mat.emissiveIntensity = 1.1 + Math.sin(t * b.speed + b.phase) * 0.8;
     }
+  } else if (game.state === 'won') {
+    // Win celebration: the elf keeps jumping while the win screen shows,
+    // and the celebration bursts actually fly (they were frozen before,
+    // because updateBursts only ran while playing).
+    updateBursts(dt);
+    if (elfAnim.winT > 0) {
+      elfAnim.winT -= dt;
+      elfGroup.position.y = Math.abs(Math.sin(t * 6)) * 0.3;
+      elfGroup.rotation.z = Math.sin(t * 6) * 0.1;
+    } else {
+      elfGroup.position.y = 0;
+      elfGroup.rotation.z = 0;
+    }
+    placeCamera();
   }
   renderer.render(scene, camera);
 }
